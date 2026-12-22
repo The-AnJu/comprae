@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#246b57">
+  <meta name="description" content="Organize as compras e o estoque da sua casa com o Compraê.">
+  <title>Compraê — compras da casa</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Compraê início" data-go="lista">
+        <span class="brand-mark">🛒</span><span>Compraê</span>
+      </a>
+      <div class="topbar-actions">
+        <span class="status-dot online" id="connDot" title="Online"></span>
+        <button class="icon-button profile-button" id="profileButton" aria-label="Abrir menu da residência">
+          <span id="profileInitial">C</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="appMain">
+      <!-- Lista única de compras -->
+      <section class="view active" id="view-lista">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow" id="homeName">MINHA RESIDÊNCIA</p>
+            <h1>Lista de compras</h1>
+            <p class="muted">O que está faltando em casa?</p>
+          </div>
+        </div>
+        <div class="toolbar">
+          <label class="search-box"><span>⌕</span><input id="listSearch" type="search"
+              placeholder="Buscar na lista"></label>
+          <button class="primary-button" id="addListButton">＋ Adicionar</button>
+        </div>
+        <div class="filter-row" id="listFilters"></div>
+        <div id="shoppingList" class="item-list"></div>
+        <div class="empty-state hidden" id="listEmpty">
+          <div class="empty-icon">🧺</div>
+          <h3>Sua lista está vazia</h3>
+          <p>Adicione os produtos que precisa comprar.</p>
+          <button class="primary-button" data-action="add-list">Adicionar primeiro produto</button>
+        </div>
+        <div class="purchase-bar" id="purchaseBar">
+          <div><span class="muted small">Total informado</span><strong id="listTotal">R$ 0,00</strong></div>
+          <button class="primary-button" id="finalizeButton">Finalizar compra</button>
+        </div>
+      </section>
+
+      <!-- Estoque (sem fotos) -->
+      <section class="view" id="view-estoque">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">MINHA RESIDÊNCIA</p>
+            <h1>Estoque</h1>
+            <p class="muted">Consulte o que está disponível em casa.</p>
+          </div>
+        </div>
+        <label class="search-box full"><span>⌕</span><input id="stockSearch" type="search"
+            placeholder="Buscar produto no estoque"></label>
+        <div class="filter-row" id="stockFilters"></div>
+        <div id="stockList" class="item-list"></div>
+        <div class="empty-state hidden" id="stockEmpty">
+          <div class="empty-icon">📦</div>
+          <h3>Nenhum produto disponível</h3>
+          <p>Os produtos comprados aparecerão aqui após finalizar uma compra.</p>
+        </div>
+        <div id="archivedStock"></div>
+      </section>
+
+      <!-- Comparador independente -->
+      <section class="view" id="view-comparador">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">DECIDA NA HORA DA COMPRA</p>
+            <h1>Comparador</h1>
+            <p class="muted">Compare preços e embalagens.</p>
+          </div>
+        </div>
+        <div id="compareModes" class="item-list"></div>
+        <div class="panel hidden" id="compareWorkspace">
+          <button class="subpage-back" type="button" id="compareBack">← Modalidades</button>
+          <div class="section-heading">
+            <h2 id="compareTitle">Opções</h2>
+            <button class="text-button" type="button" id="clearCompare">Limpar</button>
+          </div>
+          <p class="helper" id="compareHelp" style="margin-bottom:12px"></p>
+          <div id="compareOptions"></div>
+          <button class="secondary-button full-button" type="button" id="addCompareOption">＋ Adicionar opção</button>
+          <div id="compareResult" class="result-panel hidden"></div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Navegação principal">
+      <button class="nav-item selected" data-view="lista"><span class="nav-icon">☷</span><span>Lista</span></button>
+      <button class="nav-item" data-view="estoque"><span class="nav-icon">▦</span><span>Estoque</span></button>
+      <button class="nav-item" data-view="comparador"><span class="nav-icon">％</span><span>Comparador</span></button>
+    </nav>
+  </div>
+
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header">
+        <h2 id="modalTitle">Adicionar produto</h2><button class="icon-button" id="closeModal"
+          aria-label="Fechar">×</button>
+      </div>
+      <div id="modalBody"></div>
+    </section>
+  </div>
+
+  <div class="drawer-backdrop hidden" id="drawerBackdrop">
+    <aside class="drawer">
+      <div class="drawer-header">
+        <div>
+          <p class="eyebrow">CONTA E RESIDÊNCIA</p>
+          <h2>Menu</h2>
+        </div><button class="icon-button" id="closeDrawer" aria-label="Fechar">×</button>
+      </div>
+      <div class="house-card"><span class="house-icon">⌂</span>
+        <div><strong id="drawerHouseName">Minha casa</strong><small id="drawerHouseSubtitle">Dados neste
+            dispositivo</small></div>
+      </div>
+      <button class="drawer-link" data-page="historico"><span>◷</span> Histórico de preços <b>›</b></button>
+      <button class="drawer-link" data-page="residencia"><span>⌂</span> Residência e membros <b>›</b></button>
+      <button class="drawer-link" data-page="categorias"><span>▤</span> Categorias <b>›</b></button>
+      <button class="drawer-link" data-page="backup"><span>☁</span> Backup e restauração <b>›</b></button>
+      <button class="drawer-link" data-page="configuracoes"><span>⚙</span> Configurações <b>›</b></button>
+      <div class="drawer-foot"><span class="status-dot" id="drawerStatusDot"></span> <span id="drawerStatusText">Modo
+          local neste dispositivo</span></div>
+    </aside>
+  </div>
+
+  <script src="./firebase-config.js"></script>
+  <script type="module" src="app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator && location.protocol !== "file:") {
+      window.addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(console.warn));
+    }
+  </script>
+</body>
+
+</html>

@@ -1,0 +1,21 @@
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Dependências e logs
+node_modules/
+npm-debug.log*
+*.log
+
+# Arquivos locais e de ambiente
+.env
+.env.*
+*.local
+
+# Pacotes gerados
+*.zip
+dist/
+build/

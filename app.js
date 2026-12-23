@@ -115,6 +115,7 @@ const defaultData = {
   stock: [],
   stockMovements: [],
   history: [],
+  purchases: [],
   syncQueue: [],
   lastSyncAt: null,
   settings: {
@@ -125,6 +126,8 @@ const defaultData = {
     showSubcategory: true,
     showStore: true,
     showReason: true,
+    showCap: false,
+    capValue: null,
     requireOnlineToFinalize: true,
   },
 };
@@ -194,6 +197,7 @@ function migrateLegacy(raw) {
   }
   if (!merged.lists.some((l) => l.id === merged.activeListId))
     merged.activeListId = merged.lists[0].id;
+  if (!Array.isArray(merged.purchases)) merged.purchases = [];
   if (!Array.isArray(merged.stock)) merged.stock = [];
   merged.stock = merged.stock.map((s) => ({
     productId: s.productId,
@@ -388,6 +392,7 @@ const OPTIONAL_SETTINGS = [
   ["showSubcategory", "Mostrar subcategoria", "Exibir o campo Subcategoria nos formulários.", "settingSubcategory"],
   ["showStore", "Mostrar estabelecimento", "Exibir o campo Estabelecimento ao finalizar a compra.", "settingStore"],
   ["showReason", "Mostrar motivo do ajuste", "Exibir o campo Motivo no ajuste de estoque.", "settingReason"],
+  ["showCap", "Mostrar teto de gasto", "Mostra um limite de gasto na lista de compras.", "settingCap"],
 ];
 const brandOf = (p) => (data.settings.showBrand ? p.brand || "" : "");
 const priceInput = (v) =>
@@ -410,6 +415,7 @@ function parsePrice(v) {
 }
 
 function render() {
+  renderSelectBars();
   const upperHouse = (data.house.name || "Minha residência").toLocaleUpperCase("pt-BR");
   $("homeName").textContent = upperHouse;
   $("drawerHouseName").textContent = data.house.name || "Minha residência";
@@ -472,7 +478,7 @@ function renderList() {
       ]
         .filter(Boolean)
         .join(" · ");
-      return `<article class="item-card ${i.checked ? "purchased" : ""}">
+      return `<article class="item-card ${i.checked ? "purchased" : ""} ${selection.view === "lista" && selection.ids.has(i.id) ? "selected" : ""}" data-sel="${esc(i.id)}">
       <input class="item-check" type="checkbox" aria-label="Marcar ${esc(p.name)} como comprado" data-check="${esc(i.id)}" ${i.checked ? "checked" : ""}>
       <div class="item-main" data-detail="${esc(p.id)}">
         <span class="item-name">${esc(p.name)}</span>
@@ -489,7 +495,24 @@ function renderList() {
     .filter((i) => i.checked && i.price !== null)
     .reduce((s, i) => s + Number(i.price) * Number(i.quantity), 0);
   $("listTotal").textContent = money(total);
-  $("purchaseBar").classList.toggle("hidden", activeList.items.length === 0);
+  const cap = data.settings.showCap ? Number(data.settings.capValue) || 0 : 0;
+  const capOn = cap > 0;
+  $("purchaseBar").classList.toggle("with-cap", capOn);
+  $("totalBox").classList.toggle("hidden", capOn);
+  $("capRow").classList.toggle("hidden", !capOn);
+  if (capOn) {
+    $("capValue").textContent = money(cap);
+    $("capTotal").textContent = money(total);
+  }
+  // compara em centavos: chegar exatamente ao teto também avisa
+  $("finalizeButton").classList.toggle(
+    "over",
+    capOn && Math.round(total * 100) >= Math.round(cap * 100),
+  );
+  $("purchaseBar").classList.toggle(
+    "hidden",
+    activeList.items.length === 0 || selection.view === "lista",
+  );
 }
 
 function renderStock() {
@@ -517,7 +540,7 @@ function renderStock() {
   $("stockList").innerHTML = rows
     .map(
       ({ p }) =>
-        `<article class="item-card">
+        `<article class="item-card ${selection.view === "estoque" && selection.ids.has(p.id) ? "selected" : ""}" data-sel="${esc(p.id)}">
       <div class="item-main" data-stock-detail="${esc(p.id)}">
         <span class="item-name">${esc(p.name)}</span>
         <div class="item-meta">${esc([p.category || "Sem categoria", brandOf(p), p.packageSize].filter(Boolean).join(" · "))}</div>
@@ -557,7 +580,88 @@ function renderStock() {
       }</div>`;
 }
 
+let selection = { view: null, ids: new Set() };
+function startSelect(view) {
+  selection = { view, ids: new Set() };
+  render();
+}
+function stopSelect() {
+  selection = { view: null, ids: new Set() };
+  render();
+}
+function toggleSelected(id) {
+  if (selection.ids.has(id)) selection.ids.delete(id);
+  else selection.ids.add(id);
+  render();
+}
+function renderSelectBars() {
+  const lista = selection.view === "lista";
+  const estoque = selection.view === "estoque";
+  $("selectBarLista").classList.toggle("hidden", !lista);
+  $("selectBarEstoque").classList.toggle("hidden", !estoque);
+  $("selectBarLista").querySelector(".sel-count").textContent = selection.ids.size;
+  $("selectBarEstoque").querySelector(".sel-count").textContent = selection.ids.size;
+}
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+function deleteSelected() {
+  const ids = [...selection.ids];
+  if (selection.view === "lista") {
+    const list = getActiveList();
+    list.items = list.items.filter((i) => !ids.includes(i.id));
+    list.updatedAt = Date.now();
+  } else {
+    for (const pid of ids) {
+      const idx = data.stock.findIndex((s) => s.productId === pid);
+      if (idx >= 0) data.stock.splice(idx, 1);
+    }
+  }
+  save();
+  const n = ids.length;
+  stopSelect();
+  toast(plural(n, "item excluído", "itens excluídos"));
+}
+function runSelectAction(action) {
+  if (action === "cancel") return stopSelect();
+  const ids = [...selection.ids];
+  if (!ids.length) return toast("Selecione pelo menos um item");
+  if (action === "archive") {
+    const pids =
+      selection.view === "lista"
+        ? ids.map((id) => getActiveList().items.find((i) => i.id === id)?.productId).filter(Boolean)
+        : ids;
+    pids.forEach((pid) => setProductArchived(pid, true));
+    if (selection.view === "lista") {
+      const list = getActiveList();
+      list.items = list.items.filter((i) => !ids.includes(i.id));
+      list.updatedAt = Date.now();
+      save();
+    }
+    stopSelect();
+    toast(plural(pids.length, "produto arquivado", "produtos arquivados"));
+    return;
+  }
+  if (action === "delete") {
+    openModal(
+      "Confirmar exclusão",
+      `<p>Excluir ${plural(ids.length, "item selecionado", "itens selecionados")}?</p>
+      <div class="modal-actions">
+        <button type="button" class="secondary-button" id="cancelBatch">Cancelar</button>
+        <button type="button" class="danger-button" id="confirmBatch">Excluir</button>
+      </div>`,
+    );
+    $("cancelBatch").onclick = closeModal;
+    $("confirmBatch").onclick = () => {
+      closeModal();
+      deleteSelected();
+    };
+  }
+}
+
 function showView(name) {
+  if (selection.view && selection.view !== name)
+    selection = { view: null, ids: new Set() };
   document
     .querySelectorAll(".view")
     .forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
@@ -566,6 +670,7 @@ function showView(name) {
     .forEach((b) => b.classList.toggle("selected", b.dataset.view === name));
   if (name === "lista") renderList();
   if (name === "estoque") renderStock();
+  renderSelectBars();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -981,6 +1086,33 @@ function editListItem(id) {
   productForm(p, item, false);
 }
 
+// Medida padronizada do preço (kg, L ou unidade) para o índice da casa.
+// Produtos por peso/volume: o preço digitado já é por kg/L (ou convertido de g/ml).
+// Produtos por unidade: usa a embalagem cadastrada ("5kg", "500 g", "2 L", "350ml").
+// Se não der para ler, devolve null e o registro fica fora do índice.
+function parseMeasure(text) {
+  const m = String(text ?? "").trim().toLowerCase().match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|l|ml)$/);
+  if (!m) return null;
+  const qty = Number(m[1].replace(",", "."));
+  if (!(qty > 0)) return null;
+  const unit = m[2];
+  if (unit === "kg") return { qty, base: "kg" };
+  if (unit === "g") return { qty: qty / 1000, base: "kg" };
+  if (unit === "l") return { qty, base: "L" };
+  return { qty: qty / 1000, base: "L" }; // ml
+}
+function measureOf(p, price) {
+  const none = { measureUnit: null, measurePrice: null };
+  if (!Number.isFinite(price)) return none;
+  if (p.unit === "kg") return { measureUnit: "kg", measurePrice: price };
+  if (p.unit === "g") return { measureUnit: "kg", measurePrice: price * 1000 };
+  if (p.unit === "L") return { measureUnit: "L", measurePrice: price };
+  if (p.unit === "ml") return { measureUnit: "L", measurePrice: price * 1000 };
+  const pkg = parseMeasure(p.packageSize);
+  if (!pkg) return none;
+  return { measureUnit: pkg.base, measurePrice: price / pkg.qty };
+}
+
 function finalizePurchase() {
   if (data.settings.requireOnlineToFinalize && !isOnline()) {
     toast("Conecte-se à internet para finalizar a compra");
@@ -1017,6 +1149,13 @@ function finalizePurchase() {
     e.preventDefault();
     const store = e.target.elements.store ? e.target.elements.store.value.trim() : "";
     const now = Date.now();
+    data.purchases.push({
+      id: uid(),
+      date: now,
+      store,
+      noPrice: bought.filter((i) => i.price === null || i.price === undefined).length,
+      recordedBy: data.account.id,
+    });
     bought.forEach((i) => {
       const p = getProduct(i.productId);
       if (!p) return;
@@ -1032,6 +1171,7 @@ function finalizePurchase() {
           date: now,
           quantity: Number(i.quantity),
           unitPrice: Number(i.price),
+          ...measureOf(p, Number(i.price)),
           recordedBy: data.account.id,
         });
       }
@@ -1136,11 +1276,6 @@ function openStockDetail(productId) {
   let sr = stockRecord(productId);
   if (!sr)
     sr = { productId, quantity: 0, available: false, updatedAt: Date.now() };
-  const moves = data.stockMovements
-    .filter((m) => m.productId === productId)
-    .sort((a, b) => b.date - a.date)
-    .slice(0, 10);
-
   openModal(
     p.name,
     `
@@ -1160,21 +1295,7 @@ function openStockDetail(productId) {
       </div>
       <button type="button" class="secondary-button full-button" id="archiveFromStock">Arquivar produto</button>
     </form>
-    <div class="divider"></div>
-    <h3>Movimentações recentes</h3>
-    ${
-      moves.length
-        ? moves
-            .map(
-              (m) =>
-                `<div class="history-row">
-        <span>${new Date(m.date).toLocaleDateString("pt-BR")} · ${esc(m.note || m.type)}</span>
-        <strong class="${m.delta >= 0 ? "trend-down" : "trend-up"}">${m.delta >= 0 ? "+" : ""}${m.delta.toLocaleString("pt-BR", { maximumFractionDigits: 3 })}</strong>
-      </div>`,
-            )
-            .join("")
-        : '<p class="helper">Nenhuma movimentação registrada.</p>'
-    }`,
+`,
   );
 
   $("archiveFromStock").onclick = () => {
@@ -1255,19 +1376,7 @@ const COMPARE_MODES = [
     suffix: "/unidade",
     help: "Informe o preço e a quantidade de unidades da embalagem.",
   },
-  {
-    id: "concentrate",
-    title: "Comparador de concentrados",
-    desc: "Amaciantes, detergentes e desinfetantes com rendimento informado.",
-    suffix: "",
-    help: "Informe o rendimento total da embalagem, conforme o rótulo ou o fabricante.",
-  },
 ];
-const YIELD_UNITS = {
-  lavagem: ["lavagem", "lavagens"],
-  "aplicação": ["aplicação", "aplicações"],
-  dose: ["dose", "doses"],
-};
 let compareMode = null;
 const compareData = {};
 
@@ -1277,7 +1386,6 @@ function blankCompareRow(mode) {
     qty: "",
     meters: "",
     unit: mode === "weight" ? "kg" : mode === "volume" ? "L" : "",
-    yieldUnit: "lavagem",
   };
 }
 const compareRowsOf = (mode) =>
@@ -1308,7 +1416,7 @@ function computeCompareRow(mode, row) {
         ]
       : [
           ["o preço", price],
-          [mode === "concentrate" ? "o rendimento" : "a quantidade", qty],
+          ["a quantidade", qty],
         ];
   if (fields.every(([, v]) => v === null)) return { empty: true };
   for (const [label, v] of fields) {
@@ -1317,7 +1425,8 @@ function computeCompareRow(mode, row) {
     if (v < 0) return { error: `${label[0].toUpperCase() + label.slice(1)} não pode ser negativo` };
     if (v === 0) return { error: `${label[0].toUpperCase() + label.slice(1)} deve ser maior que zero` };
   }
-  let base, qtyLabel, suffix, group = mode;
+  let base, qtyLabel, suffix;
+  const group = mode;
   if (mode === "length") {
     base = qty * meters;
     qtyLabel = `${fmtNum(qty)} × ${fmtNum(meters)} m = ${fmtNum(base)} m`;
@@ -1334,12 +1443,6 @@ function computeCompareRow(mode, row) {
     base = qty;
     qtyLabel = `${fmtNum(qty)} ${qty === 1 ? "unidade" : "unidades"}`;
     suffix = "/unidade";
-  } else {
-    const [sing, plur] = YIELD_UNITS[row.yieldUnit] || YIELD_UNITS.lavagem;
-    base = qty;
-    qtyLabel = `${fmtNum(qty)} ${qty === 1 ? sing : plur}`;
-    suffix = `/${sing}`;
-    group = row.yieldUnit;
   }
   return { price, base, unitPrice: price / base, qtyLabel, suffix, group };
 }
@@ -1375,11 +1478,6 @@ function compareFieldsHtml(mode, row) {
     return num("price", "Preço (R$)", "0,00") + num("qty", "Quantidade", "Ex.: 2") + sel("unit", "Unidade", [["L", "L"], ["ml", "ml"]]);
   if (mode === "unit")
     return num("price", "Preço (R$)", "0,00") + num("qty", "Quantidade de unidades", "Ex.: 50");
-  return (
-    num("price", "Preço (R$)", "0,00") +
-    num("qty", "Rendimento total", "Ex.: 30") +
-    sel("yieldUnit", "Unidade de rendimento", [["lavagem", "lavagens"], ["aplicação", "aplicações"], ["dose", "doses"]])
-  );
 }
 
 function renderCompareOptions() {
@@ -1594,23 +1692,6 @@ function openPage(page) {
 
   const pendingSync = cloudPending();
 
-  const historyHtml =
-    [...data.history]
-      .sort((a, b) => b.date - a.date)
-      .map((h) => {
-        const name =
-          h.productName || getProduct(h.productId)?.name || "Produto";
-        return `<div class="history-row">
-      <div>
-        <strong>${esc(name)}</strong>
-        <div class="small muted">${new Date(h.date).toLocaleDateString("pt-BR")} · ${esc(formatQty(h.quantity, h.unit))}${h.store ? " · " + esc(h.store) : ""}</div>
-      </div>
-      <strong>${money(h.unitPrice)}</strong>
-    </div>`;
-      })
-      .join("") ||
-    '<p class="helper">Ainda não há compras finalizadas no histórico.</p>';
-
   const pages = {
     historico: `
       <button class="subpage-back" data-back>← Voltar</button>
@@ -1618,7 +1699,7 @@ function openPage(page) {
       <h1>Histórico de preços</h1>
       <p class="muted small">Registros salvos automaticamente ao finalizar compras.</p>
       <div class="divider"></div>
-      ${historyHtml}`,
+      ${historyPageHtml()}`,
 
     residencia: residenceHtml(membersHtml, invitesHtml),
 
@@ -1679,6 +1760,14 @@ function openPage(page) {
           <input type="checkbox" id="${id}" ${data.settings[key] ? "checked" : ""}>
         </div>`,
         ).join("")}
+        ${
+          data.settings.showCap
+            ? `<div class="settings-row">
+          <div><strong>Teto de gasto (R$)</strong><p>Você é avisado ao chegar ou passar desse valor. A compra nunca é bloqueada.</p></div>
+          <input type="text" inputmode="decimal" id="settingCapValue" placeholder="0,00" value="${esc(priceInput(data.settings.capValue))}" style="width:96px">
+        </div>`
+            : ""
+        }
         <div class="settings-row">
           <div><strong>Exigir internet para finalizar</strong><p>Impede finalizar compras offline.</p></div>
           <input type="checkbox" id="settingRequireOnline" ${data.settings.requireOnlineToFinalize ? "checked" : ""}>
@@ -1686,6 +1775,7 @@ function openPage(page) {
       </div>
       <div class="divider"></div>
       <p class="helper">Compraê v1.0.0 · Idioma: Português (BR) · Moeda: R$</p>
+      <button class="text-button" style="margin-top:10px" id="clearHistoryBtn">Apagar histórico de compras</button>
       <button class="danger-button" style="margin-top:10px" id="resetData">Apagar dados locais</button>`,
   };
 
@@ -1819,8 +1909,15 @@ function openPage(page) {
       data.settings[key] = e.target.checked;
       save();
       render();
+      if (key === "showCap") openPage("configuracoes");
     }),
   );
+  $("settingCapValue")?.addEventListener("change", (e) => {
+    const v = parsePrice(e.target.value);
+    data.settings.capValue = v && v > 0 ? v : null;
+    save();
+    render();
+  });
   $("settingRequireOnline")?.addEventListener("change", (e) => {
     data.settings.requireOnlineToFinalize = e.target.checked;
     save();
@@ -2010,6 +2107,32 @@ function importBackup(e) {
 }
 
 document.addEventListener("click", (e) => {
+  const selMode = e.target.closest("[data-sel-mode]");
+  if (selMode) {
+    startSelect(selMode.dataset.selMode);
+    return;
+  }
+  const selAction = e.target.closest("[data-sel-action]");
+  if (selAction) {
+    runSelectAction(selAction.dataset.selAction);
+    return;
+  }
+  const selCard = e.target.closest("[data-sel]");
+  if (
+    selection.view &&
+    selCard &&
+    selCard.closest(selection.view === "lista" ? "#shoppingList" : "#stockList")
+  ) {
+    e.preventDefault();
+    toggleSelected(selCard.dataset.sel);
+    return;
+  }
+  const histNav = e.target.closest("[data-hist-nav]");
+  if (histNav && histNav.dataset.histNav) {
+    historyMonth = histNav.dataset.histNav;
+    openPage("historico");
+    return;
+  }
   const nav = e.target.closest("[data-view]");
   if (nav) {
     showView(nav.dataset.view);
@@ -2162,6 +2285,7 @@ const SYNC = [
   { key: "stock", idField: "productId", counters: ["quantity"], ignore: ["available"] },
   { key: "stockMovements", appendOnly: true },
   { key: "history", appendOnly: true },
+  { key: "purchases", appendOnly: true },
 ];
 const plain = (o) => JSON.parse(JSON.stringify(o));
 const isCloud = () => Boolean(cloud.houseId);
@@ -2375,6 +2499,7 @@ function blankCloudData() {
     stock: [],
     stockMovements: [],
     history: [],
+    purchases: [],
     syncQueue: [],
     lastSyncAt: null,
     settings: { ...defaultData.settings },
@@ -2585,6 +2710,7 @@ function applyCloudDocs() {
   );
   reconcile(data.stockMovements, vals("stockMovements").sort((a, b) => (a.date ?? 0) - (b.date ?? 0)), (m) => m.id);
   reconcile(data.history, vals("history").sort((a, b) => (a.date ?? 0) - (b.date ?? 0)), (h) => h.id);
+  reconcile(data.purchases, vals("purchases").sort((a, b) => (a.date ?? 0) - (b.date ?? 0)), (p) => p.id);
 }
 
 function applyCloudHouse() {
@@ -2667,6 +2793,7 @@ function collectDocs(d, ownerUid = null) {
   );
   out.stockMovements = new Map(d.stockMovements.map((m) => [m.id, fix(m)]));
   out.history = new Map(d.history.map((h) => [h.id, fix(h)]));
+  out.purchases = new Map(d.purchases.map((p) => [p.id, fix(p)]));
   return out;
 }
 
@@ -3157,7 +3284,219 @@ function residenceHtml(membersHtml, invitesHtml) {
       ${membersHtml}`;
 }
 
+// ---------- histórico mensal e índice da casa ----------
+let historyMonth = null;
+const monthKeyOf = (ts) => {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
+const monthShift = (k, n) => {
+  const [y, m] = k.split("-").map(Number);
+  return monthKeyOf(new Date(y, m - 1 + n, 1).getTime());
+};
+const monthTitle = (k) => {
+  const [y, m] = k.split("-").map(Number);
+  const t = new Date(y, m - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+const pct = (v) =>
+  `${v > 0 ? "+" : ""}${v.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+
+// Resumo de cada mês: gasto, itens sem preço e preço médio por (produto + medida)
+function monthlyData() {
+  const months = new Map();
+  const get = (k) => {
+    if (!months.has(k)) months.set(k, { spend: 0, noPrice: 0, measured: new Map() });
+    return months.get(k);
+  };
+  for (const h of data.history) {
+    const qty = Number(h.quantity);
+    const price = Number(h.unitPrice);
+    if (!Number.isFinite(qty) || !Number.isFinite(price)) continue;
+    const m = get(monthKeyOf(h.date));
+    m.spend += qty * price;
+    const mp = Number(h.measurePrice);
+    if (h.measureUnit && Number.isFinite(mp)) {
+      const key = `${h.productId}|${h.measureUnit}`;
+      const cur = m.measured.get(key) || { q: 0, qp: 0, spend: 0 };
+      cur.q += qty;
+      cur.qp += qty * mp;
+      cur.spend += qty * price;
+      m.measured.set(key, cur);
+    }
+  }
+  for (const p of data.purchases) get(monthKeyOf(p.date)).noPrice += Number(p.noPrice) || 0;
+  return months;
+}
+
+// Variação encadeada entre dois meses vizinhos, com os produtos comprados nos dois
+function chainRatio(a, b) {
+  let num = 0;
+  let den = 0;
+  for (const [key, pb] of b.measured) {
+    const pa = a.measured.get(key);
+    if (!pa || !pa.q || !pb.q || !pa.qp) continue;
+    const priceA = pa.qp / pa.q;
+    const priceB = pb.qp / pb.q;
+    if (!(pa.spend > 0) || !(priceA > 0)) continue;
+    num += pa.spend * (priceB / priceA);
+    den += pa.spend;
+  }
+  return den > 0 ? num / den : null;
+}
+
+// Índice da casa: começa em 100 no primeiro mês de um trecho com base e se acumula mês a mês.
+// Mês sem como comparar fica "sem base" (null) e vira a nova base 100 para o mês seguinte.
+function houseIndex() {
+  const months = monthlyData();
+  const result = new Map();
+  const keys = [...months.keys()].sort();
+  if (!keys.length) return { months, result };
+  let prevIdx = null;
+  for (let k = keys[0]; k <= keys.at(-1); k = monthShift(k, 1)) {
+    if (!months.has(k)) {
+      prevIdx = null;
+      continue;
+    }
+    const prev = monthShift(k, -1);
+    const ratio = months.has(prev) ? chainRatio(months.get(prev), months.get(k)) : null;
+    if (ratio === null) {
+      result.set(k, null);
+      prevIdx = null;
+      continue;
+    }
+    prevIdx = (prevIdx ?? 100) * ratio;
+    result.set(k, prevIdx);
+  }
+  return { months, result };
+}
+
+function historyPageHtml() {
+  const { months, result } = houseIndex();
+  const keys = [...months.keys()].sort();
+  if (!keys.length)
+    return '<p class="helper">Ainda não há compras finalizadas no histórico.</p>';
+  if (!historyMonth || !months.has(historyMonth)) historyMonth = keys.at(-1);
+  const k = historyMonth;
+  const i = keys.indexOf(k);
+  const m = months.get(k);
+  const idx = result.get(k) ?? null;
+  const idxPrev = result.get(monthShift(k, -1)) ?? null;
+  const idx12 = result.get(monthShift(k, -12)) ?? null;
+  const monthVar = idx !== null && idxPrev !== null ? (idx / idxPrev - 1) * 100 : null;
+  const yearVar = idx !== null && idx12 !== null ? (idx / idx12 - 1) * 100 : null;
+
+  const recs = data.history
+    .filter((h) => monthKeyOf(h.date) === k)
+    .sort((a, b) => b.date - a.date);
+  const groups = new Map();
+  for (const h of recs) {
+    const d = new Date(h.date);
+    const gk = `${d.toDateString()}|${normalize(h.store)}`;
+    if (!groups.has(gk)) groups.set(gk, { date: d, store: h.store || "", items: [] });
+    groups.get(gk).items.push(h);
+  }
+  const list = [...groups.values()]
+    .map((g) => {
+      const sub = g.items.reduce((s, h) => s + Number(h.quantity) * Number(h.unitPrice), 0);
+      return `<div class="page-heading" style="margin:16px 0 4px">
+        <strong>${g.date.toLocaleDateString("pt-BR")}${g.store ? " · " + esc(g.store) : ""}</strong>
+        <strong>${money(sub)}</strong>
+      </div>
+      ${g.items
+        .map(
+          (h) => `<div class="history-row">
+        <div>
+          <strong>${esc(h.productName || getProduct(h.productId)?.name || "Produto")}</strong>
+          <div class="small muted">${esc(formatQty(h.quantity, h.unit))} × ${money(h.unitPrice)}</div>
+        </div>
+        <strong>${money(Number(h.quantity) * Number(h.unitPrice))}</strong>
+      </div>`,
+        )
+        .join("")}`;
+    })
+    .join("");
+
+  return `
+    <div class="toolbar">
+      <button class="icon-button" data-hist-nav="${i > 0 ? keys[i - 1] : ""}" ${i > 0 ? "" : "disabled"} aria-label="Mês anterior">‹</button>
+      <strong style="flex:1;text-align:center;align-self:center">${esc(monthTitle(k))}</strong>
+      <button class="icon-button" data-hist-nav="${i < keys.length - 1 ? keys[i + 1] : ""}" ${i < keys.length - 1 ? "" : "disabled"} aria-label="Próximo mês">›</button>
+    </div>
+    <div class="detail-stat-grid">
+      <div class="stat"><span>Gasto no mês</span><strong>${money(m.spend)}</strong></div>
+      <div class="stat"><span>Índice da casa</span><strong>${idx === null ? "— (sem base)" : idx.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></div>
+      <div class="stat"><span>Variação 12 meses</span><strong>${yearVar === null ? "Em formação" : pct(yearVar)}</strong></div>
+    </div>
+    ${monthVar !== null ? `<p class="helper">Variação do índice em relação ao mês anterior: ${pct(monthVar)}</p>` : ""}
+    ${m.noPrice ? `<p class="helper">${m.noPrice} ${m.noPrice === 1 ? "item sem preço" : "itens sem preço"} neste mês não entram no total nem no índice.</p>` : ""}
+    <div class="divider"></div>
+    ${list || '<p class="helper">Nenhuma compra com preço neste mês.</p>'}`;
+}
+
+function confirmClearHistory() {
+  if (isCloud()) {
+    if (!amAdmin()) {
+      toast("Somente o administrador pode apagar o histórico da residência");
+      return;
+    }
+    if (!cloud.docs.history.size && !cloud.docs.purchases.size) {
+      toast("Não há compras no histórico");
+      return;
+    }
+  } else if (!data.history.length && !data.purchases.length) {
+    toast("Não há compras no histórico");
+    return;
+  }
+  const scope = isCloud()
+    ? "Todas as compras da residência serão apagadas para todos os membros."
+    : "Todas as compras registradas serão apagadas.";
+  openModal(
+    "Apagar histórico",
+    `<p>${scope} <strong>Esta ação não pode ser desfeita.</strong></p>
+    <div class="modal-actions">
+      <button type="button" class="secondary-button" id="cancelClearHistory">Cancelar</button>
+      <button type="button" class="danger-button" id="confirmClearHistory">Apagar histórico</button>
+    </div>`,
+  );
+  $("cancelClearHistory").onclick = closeModal;
+  $("confirmClearHistory").onclick = () => {
+    if (isCloud()) clearHistoryCloud();
+    else {
+      data.history = [];
+      data.purchases = [];
+      save();
+      closeModal();
+      render();
+      toast("Histórico apagado");
+    }
+  };
+}
+
+// Na residência, o histórico é apagado no servidor; a tela se atualiza pelos dados recebidos.
+async function clearHistoryCloud() {
+  closeModal();
+  const f = cloud.fb;
+  const db = cloud.db;
+  const hid = cloud.houseId;
+  const refs = [];
+  for (const key of ["history", "purchases"])
+    for (const id of cloud.docs[key].keys())
+      refs.push(f.doc(db, "houses", hid, key, String(id)));
+  try {
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = f.writeBatch(db);
+      refs.slice(i, i + 400).forEach((r) => batch.delete(r));
+      await batch.commit();
+    }
+    toast("Histórico apagado");
+  } catch (err) {
+    cloudError(err);
+  }
+}
+
 function bindCloudPageHandlers() {
+  $("clearHistoryBtn")?.addEventListener("click", confirmClearHistory);
   $("signInBtn")?.addEventListener("click", signIn);
   $("signOutBtn")?.addEventListener("click", () => {
     if (confirm("Sair da conta Google?")) signOutUser();

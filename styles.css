@@ -47,3 +47,11 @@
 /* Filtro por categoria (lista): mesmo visual dos chips */
 .filter-row .select-pill{flex:0 0 auto;height:32px;border-radius:30px;padding:0 10px;font-size:12px;font-weight:500;color:#627069}
 .filter-row .select-pill.active{background:var(--green-soft);border-color:#c9dfd4;color:var(--green);font-weight:700}
+
+/* Teto de gasto e seleção em lote */
+.purchase-bar.with-cap{flex-direction:column;align-items:stretch}
+.purchase-bar .cap-row{display:flex;justify-content:space-between;gap:12px}
+.purchase-bar.with-cap #finalizeButton{width:100%}
+.primary-button.over{background:var(--danger)}
+.primary-button.over:active{background:#8f3434}
+.item-card.selected{border-color:var(--green);background:var(--green-soft)}

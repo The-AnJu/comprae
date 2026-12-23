@@ -35,6 +35,7 @@
             <h1>Lista de compras</h1>
             <p class="muted">O que está faltando em casa?</p>
           </div>
+          <button class="text-button" data-sel-mode="lista">Selecionar</button>
         </div>
         <div class="toolbar">
           <label class="search-box"><span>⌕</span><input id="listSearch" type="search"
@@ -49,8 +50,20 @@
           <p>Adicione os produtos que precisa comprar.</p>
           <button class="primary-button" data-action="add-list">Adicionar primeiro produto</button>
         </div>
+<div class="purchase-bar hidden sel-bar" id="selectBarLista">
+          <div><span class="muted small">Selecionados</span><strong class="sel-count">0</strong></div>
+          <div class="inline-actions">
+            <button class="secondary-button small-btn" data-sel-action="archive">Arquivar</button>
+            <button class="danger-button small-btn" data-sel-action="delete">Excluir</button>
+            <button class="text-button" data-sel-action="cancel">Cancelar</button>
+          </div>
+        </div>
         <div class="purchase-bar" id="purchaseBar">
-          <div><span class="muted small">Total informado</span><strong id="listTotal">R$ 0,00</strong></div>
+          <div id="totalBox"><span class="muted small">Total informado</span><strong id="listTotal">R$ 0,00</strong></div>
+          <div class="cap-row hidden" id="capRow">
+            <div><span class="muted small">Teto</span><strong id="capValue">R$ 0,00</strong></div>
+            <div><span class="muted small">Total</span><strong id="capTotal">R$ 0,00</strong></div>
+          </div>
           <button class="primary-button" id="finalizeButton">Finalizar compra</button>
         </div>
       </section>
@@ -63,6 +76,7 @@
             <h1>Estoque</h1>
             <p class="muted">Consulte o que está disponível em casa.</p>
           </div>
+          <button class="text-button" data-sel-mode="estoque">Selecionar</button>
         </div>
         <label class="search-box full"><span>⌕</span><input id="stockSearch" type="search"
             placeholder="Buscar produto no estoque"></label>
@@ -74,6 +88,14 @@
           <p>Os produtos comprados aparecerão aqui após finalizar uma compra.</p>
         </div>
         <div id="archivedStock"></div>
+        <div class="purchase-bar hidden sel-bar" id="selectBarEstoque">
+          <div><span class="muted small">Selecionados</span><strong class="sel-count">0</strong></div>
+          <div class="inline-actions">
+            <button class="secondary-button small-btn" data-sel-action="archive">Arquivar</button>
+            <button class="danger-button small-btn" data-sel-action="delete">Excluir</button>
+            <button class="text-button" data-sel-action="cancel">Cancelar</button>
+          </div>
+        </div>
       </section>
 
       <!-- Comparador independente -->

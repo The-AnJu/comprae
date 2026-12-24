@@ -119,16 +119,11 @@ const defaultData = {
   syncQueue: [],
   lastSyncAt: null,
   settings: {
-    showQuantity: true,
     showNotes: true,
     showBrand: true,
-    showPrice: true,
-    showSubcategory: true,
-    showStore: true,
-    showReason: true,
+    showCategory: true,
     showCap: false,
     capValue: null,
-    requireOnlineToFinalize: true,
   },
 };
 
@@ -388,10 +383,7 @@ function restoreArchivedToList(id) {
 const OPTIONAL_SETTINGS = [
   ["showBrand", "Mostrar marca", "Exibir o campo Marca nos formulários e nas listas.", "settingBrand"],
   ["showNotes", "Mostrar observações", "Exibir observações nos cadastros e nos itens da lista.", "settingNotes"],
-  ["showPrice", "Mostrar preço", "Exibir o campo de preço nos formulários e os preços nas listas.", "settingPrice"],
-  ["showSubcategory", "Mostrar subcategoria", "Exibir o campo Subcategoria nos formulários.", "settingSubcategory"],
-  ["showStore", "Mostrar estabelecimento", "Exibir o campo Estabelecimento ao finalizar a compra.", "settingStore"],
-  ["showReason", "Mostrar motivo do ajuste", "Exibir o campo Motivo no ajuste de estoque.", "settingReason"],
+  ["showCategory", "Mostrar categoria", "Exibir Categoria e Subcategoria nos formulários.", "settingCategory"],
   ["showCap", "Mostrar teto de gasto", "Mostra um limite de gasto na lista de compras.", "settingCap"],
 ];
 const brandOf = (p) => (data.settings.showBrand ? p.brand || "" : "");
@@ -471,7 +463,7 @@ function renderList() {
     .map((i) => {
       const p = getProduct(i.productId);
       const meta = [
-        data.settings.showQuantity ? formatQty(i.quantity, p.unit) : null,
+        formatQty(i.quantity, p.unit),
         brandOf(p) || null,
         p.packageSize || null,
         data.settings.showNotes ? p.observations || i.note || null : null,
@@ -484,7 +476,7 @@ function renderList() {
         <span class="item-name">${esc(p.name)}</span>
         <div class="item-meta">${esc(meta || p.category || "Sem categoria")}</div>
       </div>
-      ${data.settings.showPrice && i.price !== null && i.price !== undefined ? `<span class="item-price">${money(i.price * i.quantity)}</span>` : ""}
+      ${i.price !== null && i.price !== undefined ? `<span class="item-price">${money(i.price * i.quantity)}</span>` : ""}
       <button class="more-button" data-edit-list="${esc(i.id)}" aria-label="Editar ${esc(p.name)}">⋯</button>
     </article>`;
     })
@@ -541,12 +533,12 @@ function renderStock() {
     .map(
       ({ p }) =>
         `<article class="item-card ${selection.view === "estoque" && selection.ids.has(p.id) ? "selected" : ""}" data-sel="${esc(p.id)}">
-      <div class="item-main" data-stock-detail="${esc(p.id)}">
+      <div class="item-main" data-detail="${esc(p.id)}">
         <span class="item-name">${esc(p.name)}</span>
-        <div class="item-meta">${esc([p.category || "Sem categoria", brandOf(p), p.packageSize].filter(Boolean).join(" · "))}</div>
+        <div class="item-meta">${esc([data.settings.showCategory ? p.category || "Sem categoria" : null, brandOf(p), p.packageSize].filter(Boolean).join(" · "))}</div>
       </div>
       <button class="secondary-button small-btn" data-add-stock="${esc(p.id)}">＋ Lista</button>
-      <button class="more-button" data-stock-detail="${esc(p.id)}" aria-label="Gerenciar ${esc(p.name)}">⋯</button>
+      <button class="more-button" data-stock-edit="${esc(p.id)}" aria-label="Editar ${esc(p.name)}">⋯</button>
     </article>`,
     )
     .join("");
@@ -699,13 +691,17 @@ function productForm(
   listItem = null,
   addToActiveList = true,
   prefillName = "",
+  source = "list",
 ) {
   const p = product || {};
   const list = getActiveList();
-  const item =
-    listItem ||
-    (product ? list.items.find((i) => i.productId === product.id) || null : null);
-  const listCtx = Boolean(item) || (!product && addToActiveList);
+  const isStock = source === "stock" && Boolean(product);
+  const item = isStock
+    ? null
+    : listItem ||
+      (product ? list.items.find((i) => i.productId === product.id) || null : null);
+  const stockQty = isStock ? Number(stockRecord(product.id)?.quantity || 0) : 0;
+  const listCtx = isStock || Boolean(item) || (!product && addToActiveList);
   const cats = categoryNames();
   const initialCat = p.category || cats[0];
   const categoryOptions = cats
@@ -731,7 +727,7 @@ function productForm(
       <label class="field">Nome do produto *<input name="name" id="prodNameInput" required maxlength="80" autocomplete="off" value="${esc(p.name || prefillName)}" placeholder="Ex.: Arroz, Leite integral"></label>
       <div id="prodSuggestions" class="suggestions-box hidden"></div>
       <div class="form-grid">
-        ${listCtx ? `<label class="field">Quantidade *<input name="quantity" type="number" min="0.01" step="any" value="${item ? item.quantity : 1}" required></label>` : ""}
+        ${listCtx ? `<label class="field">Quantidade *<input name="quantity" type="number" min="0.01" step="any" value="${item ? item.quantity : isStock ? stockQty : 1}" ${isStock ? 'min="0"' : ""} required></label>` : ""}
         <label class="field">Unidade *
           <select name="unit">
             <option value="unidade" ${!p.unit || p.unit === "unidade" ? "selected" : ""}>Unidade</option>
@@ -742,19 +738,25 @@ function productForm(
           </select>
         </label>
       </div>
-      <div class="form-grid">
+      ${data.settings.showCategory ? `<div class="form-grid">
         <label class="field">Categoria<select name="category" id="prodCatSelect">${categoryOptions}</select></label>
-        ${data.settings.showSubcategory ? `<label class="field">Subcategoria<select name="subcategory" id="prodSubSelect"><option value="">Sem subcategoria</option>${subOptions}</select></label>` : ""}
-      </div>
+        <label class="field">Subcategoria<select name="subcategory" id="prodSubSelect"><option value="">Sem subcategoria</option>${subOptions}</select></label>
+      </div>` : ""}
       ${data.settings.showBrand ? `<label class="field">Marca (opcional)<input name="brand" value="${esc(p.brand || "")}" placeholder="Ex.: Marca"></label>` : ""}
       ${data.settings.showNotes ? `<label class="field">Observações (opcional)<textarea name="observations" rows="2" placeholder="Preferências ou características">${esc(p.observations || item?.note || "")}</textarea></label>` : ""}
-      ${data.settings.showPrice ? `<label class="field">Preço unitário (R$) (opcional)<input name="price" inputmode="decimal" value="${esc(priceInput(item ? item.price : p.referencePrice))}" placeholder="${esc(pricePlaceholder)}"></label>` : ""}
+      <label class="field">Preço unitário (R$) (opcional)<input name="price" inputmode="decimal" value="${esc(priceInput(item ? item.price : p.referencePrice))}" placeholder="${esc(pricePlaceholder)}"></label>
       <div class="modal-actions">
         <button type="button" class="secondary-button" id="cancelForm">Cancelar</button>
         <button class="primary-button" type="submit">Salvar</button>
       </div>
       ${product ? `<button type="button" class="secondary-button full-button" id="archiveProduct">${p.archived ? "Desarquivar produto" : "Arquivar produto"}</button>` : ""}
-      ${item ? `<button type="button" class="danger-button full-button" id="removeListItem">Remover da lista</button>` : ""}
+      ${
+        isStock
+          ? `<button type="button" class="danger-button full-button" id="removeStockItem">Remover do estoque</button>`
+          : item
+            ? `<button type="button" class="danger-button full-button" id="removeListItem">Remover da lista</button>`
+            : ""
+      }
     </form>`,
   );
 
@@ -770,6 +772,14 @@ function productForm(
     render();
     toast(target.archived ? "Produto arquivado" : "Produto desarquivado");
   });
+  $("removeStockItem")?.addEventListener("click", () => {
+    if (!confirm("Remover este produto do estoque? O cadastro e o histórico continuam.")) return;
+    const idx = data.stock.findIndex((x) => x.productId === product.id);
+    if (idx >= 0) data.stock.splice(idx, 1);
+    save();
+    closeModal();
+    render();
+  });
   $("removeListItem")?.addEventListener("click", () => {
     if (!confirm("Remover este produto da lista?")) return;
     list.items = list.items.filter((i) => i.id !== item.id);
@@ -778,7 +788,7 @@ function productForm(
     closeModal();
     render();
   });
-  $("prodCatSelect").onchange = (e) => {
+  if ($("prodCatSelect")) $("prodCatSelect").onchange = (e) => {
     const subs =
       data.categories.find((c) => c.name === e.target.value)?.subs || [];
     if ($("prodSubSelect")) $("prodSubSelect").innerHTML =
@@ -832,11 +842,14 @@ function productForm(
       return;
     }
     const qty = Math.max(0.01, Number(fd.get("quantity") || 1));
+    const stockNew = Math.max(0, Number(fd.get("quantity") || 0));
     const candidate = {
       name: fd.get("name").trim(),
       unit: fd.get("unit"),
       packageSize: p.packageSize || "",
-      category: fd.get("category"),
+      category: fd.has("category")
+        ? fd.get("category")
+        : p.category || categoryNames()[0],
       subcategory: fd.has("subcategory")
         ? fd.get("subcategory")
         : p.subcategory || "",
@@ -897,6 +910,28 @@ function productForm(
     }
     const id = p.id || uid();
     const existing = getProduct(id);
+    if (isStock) {
+      const sr = stockRecord(id);
+      const oldQty = Number(sr?.quantity || 0);
+      if (sr) {
+        sr.quantity = stockNew;
+        sr.available = stockNew > 0;
+        sr.updatedAt = Date.now();
+      } else {
+        data.stock.push({ productId: id, quantity: stockNew, available: stockNew > 0, updatedAt: Date.now() });
+      }
+      if (stockNew !== oldQty)
+        data.stockMovements.push({
+          id: uid(),
+          productId: id,
+          type: "ajuste",
+          delta: stockNew - oldQty,
+          resultingQuantity: stockNew,
+          note: "Ajuste manual",
+          createdBy: data.account.id,
+          date: Date.now(),
+        });
+    }
     if (existing) Object.assign(existing, candidate, { updatedAt: Date.now() });
     else
       data.products.push({
@@ -949,7 +984,7 @@ function addExistingForm(productId) {
     <form id="addExistingForm">
       <div class="form-grid">
         <label class="field">Quantidade (${esc(p.unit)})<input name="quantity" type="number" min="0.01" step="any" value="1" required></label>
-        ${data.settings.showPrice ? `<label class="field">Preço unitário (R$) (opcional)<input name="price" inputmode="decimal" placeholder="${esc(last !== null ? "Último: " + money(last) : "0,00")}"></label>` : ""}
+        <label class="field">Preço unitário (R$) (opcional)<input name="price" inputmode="decimal" placeholder="${esc(last !== null ? "Último: " + money(last) : "0,00")}"></label>
       </div>
       <p class="helper">O histórico de preços só é atualizado quando a compra é finalizada.</p>
       <div class="modal-actions">
@@ -1114,8 +1149,13 @@ function measureOf(p, price) {
 }
 
 function finalizePurchase() {
-  if (data.settings.requireOnlineToFinalize && !isOnline()) {
-    toast("Conecte-se à internet para finalizar a compra");
+  if (!isOnline()) {
+    openModal(
+      "Você está offline",
+      `<p>Conecte-se à internet para finalizar e sincronizar com a casa — sua lista continua salva aqui.</p>
+      <div class="modal-actions"><button type="button" class="primary-button" id="offlineOk">Entendi</button></div>`,
+    );
+    $("offlineOk").onclick = closeModal;
     return;
   }
   const list = getActiveList();
@@ -1135,7 +1175,7 @@ function finalizePurchase() {
     <p>Você vai registrar <strong>${bought.length} ${bought.length === 1 ? "produto" : "produtos"}</strong> no estoque e no histórico de preços.</p>
     <div class="result-panel"><span class="small">Total dos marcados</span><h2>${money(total)}</h2></div>
     <form id="finalizeForm" style="margin-top:12px">
-      ${data.settings.showStore ? `<label class="field">Estabelecimento (opcional)<input name="store" maxlength="60" placeholder="Ex.: Supermercado Centro"></label>` : ""}
+      <label class="field">Estabelecimento (opcional)<input name="store" maxlength="60" placeholder="Ex.: Supermercado Centro"></label>
       <p class="helper">Produtos desmarcados continuarão na lista e não serão adicionados ao estoque.</p>
       ${bought.filter((i) => i.price === null || i.price === undefined).length ? `<p class="helper">Itens sem preço unitário não entram no histórico de preços.</p>` : ""}
       <div class="modal-actions">
@@ -1234,17 +1274,13 @@ function productDetail(id) {
   openModal(
     p.name,
     `
-    <div class="tag">${esc(p.category || "Sem categoria")}${data.settings.showSubcategory && p.subcategory ? " · " + esc(p.subcategory) : ""}</div>
+    ${data.settings.showCategory ? `<div class="tag">${esc(p.category || "Sem categoria")}${p.subcategory ? " · " + esc(p.subcategory) : ""}</div>` : ""}
     <p class="muted" style="margin:12px 0">${esc([brandOf(p), p.packageSize, data.settings.showNotes ? p.observations : null].filter(Boolean).join(" · ") || (data.settings.showNotes ? "Sem observações" : ""))}</p>
-    ${
-      data.settings.showPrice
-        ? `<div class="detail-stat-grid">
+    <div class="detail-stat-grid">
       <div class="stat"><span>Último</span><strong>${last === undefined ? "—" : money(last)}</strong></div>
       <div class="stat"><span>Menor</span><strong>${low === null ? "—" : money(low)}</strong></div>
       <div class="stat"><span>Média</span><strong>${avg === null ? "—" : money(avg)}</strong></div>
-    </div>`
-        : ""
-    }
+    </div>
     <p class="small muted">Estoque atual: <strong>${sr ? esc(formatQty(sr.quantity, p.unit)) : "0 " + esc(p.unit)}</strong></p>
     <h3>Histórico de preços</h3>
     ${
@@ -1253,7 +1289,7 @@ function productDetail(id) {
             .slice(0, 8)
             .map(
               (x) =>
-                `<div class="history-row"><span>${new Date(x.date).toLocaleDateString("pt-BR")} · ${esc(formatQty(x.quantity, x.unit || p.unit))}${x.store ? " · " + esc(x.store) : ""}</span><strong>${data.settings.showPrice ? money(x.unitPrice) : ""}</strong></div>`,
+                `<div class="history-row"><span>${new Date(x.date).toLocaleDateString("pt-BR")} · ${esc(formatQty(x.quantity, x.unit || p.unit))}${x.store ? " · " + esc(x.store) : ""}</span><strong>${money(x.unitPrice)}</strong></div>`,
             )
             .join("")
         : '<p class="helper">Ainda não há compras registradas.</p>'
@@ -1263,88 +1299,14 @@ function productDetail(id) {
       <button class="primary-button" id="detailAdd">${inList ? "Na lista atual" : "＋ Lista"}</button>
     </div>`,
   );
-  $("editDetail").onclick = () => productForm(p, null, false);
+  $("editDetail").onclick = () =>
+    productForm(p, null, false, "", !inList && stockRecord(p.id) ? "stock" : "list");
   $("detailAdd").onclick = () => {
     if (!inList) addProductToList(id);
     closeModal();
   };
 }
 
-function openStockDetail(productId) {
-  const p = getProduct(productId);
-  if (!p) return;
-  let sr = stockRecord(productId);
-  if (!sr)
-    sr = { productId, quantity: 0, available: false, updatedAt: Date.now() };
-  openModal(
-    p.name,
-    `
-    <div class="tag">${esc(p.category || "Sem categoria")} · sem foto</div>
-    <div class="result-panel" style="margin-top:12px">
-      <span class="small">Quantidade atual em estoque</span>
-      <h2>${esc(formatQty(sr.quantity, p.unit))}</h2>
-    </div>
-    <form id="stockAdjustForm" style="margin-top:14px">
-      <div class="form-grid">
-        <label class="field">Ajuste manual (${esc(p.unit)})<input name="newQty" type="number" min="0" step="any" value="${sr.quantity}" required></label>
-        ${data.settings.showReason ? `<label class="field">Motivo<input name="note" maxlength="60" placeholder="Ex.: Consumo, conferência"></label>` : ""}
-      </div>
-      <div class="modal-actions">
-        <button type="button" class="secondary-button" id="stockAddList">＋ Lista</button>
-        <button class="primary-button" type="submit">Salvar ajuste</button>
-      </div>
-      <button type="button" class="secondary-button full-button" id="archiveFromStock">Arquivar produto</button>
-    </form>
-`,
-  );
-
-  $("archiveFromStock").onclick = () => {
-    setProductArchived(productId, true);
-    closeModal();
-    render();
-    toast("Produto arquivado");
-  };
-  $("stockAddList").onclick = () => {
-    addProductToList(productId);
-    closeModal();
-  };
-  $("stockAdjustForm").onsubmit = (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const newQty = Math.max(0, Number(f.get("newQty") || 0));
-    const note = (f.has("note") ? f.get("note").trim() : "") || "Ajuste manual";
-    let rec = stockRecord(productId);
-    const oldQty = rec ? Number(rec.quantity || 0) : 0;
-    const delta = newQty - oldQty;
-    if (!rec) {
-      rec = {
-        productId,
-        quantity: newQty,
-        available: newQty > 0,
-        updatedAt: Date.now(),
-      };
-      data.stock.push(rec);
-    } else {
-      rec.quantity = newQty;
-      rec.available = newQty > 0;
-      rec.updatedAt = Date.now();
-    }
-    data.stockMovements.push({
-      id: uid(),
-      productId,
-      type: "ajuste",
-      delta,
-      resultingQuantity: newQty,
-      note,
-      createdBy: data.account.id,
-      date: Date.now(),
-    });
-    save("stock.adjust", { productId, delta, newQty });
-    closeModal();
-    render();
-    toast("Estoque atualizado");
-  };
-}
 
 /* ---------------- Comparador de preços: 5 modalidades independentes ---------------- */
 const COMPARE_MODES = [
@@ -1745,33 +1707,37 @@ function openPage(page) {
         </label>
       </div>`,
 
+    "como-usar": `
+      <button class="subpage-back" data-back>← Voltar</button>
+      <p class="eyebrow">AJUDA</p>
+      <h1>Como usar</h1>
+      <div class="divider"></div>
+      <div class="settings-row"><div><strong>1. Monte a lista em casa</strong><p>Adicione o que precisa comprar direto na Lista ou, se o item já estiver no Estoque, toque em <strong>+ lista</strong> para puxar sem precisar digitar tudo de novo.</p></div></div>
+      <div class="settings-row"><div><strong>2. Defina um teto de gasto (se quiser)</strong><p>Em Configurações, você pode ativar um limite para acompanhar o total das compras. Ele serve só como alerta visual e nunca bloqueia a compra.</p><p class="helper">Itens sem peso fechado, como hortifrúti, podem gerar pequenas diferenças no valor final.</p></div></div>
+      <div class="settings-row"><div><strong>3. Use no mercado, mesmo sem internet</strong><p>Vá marcando o que já colocou no carrinho e ajuste quantidades ou preços conforme for pegando. Tudo fica salvo no aparelho mesmo offline.</p></div></div>
+      <div class="settings-row"><div><strong>4. Finalize com internet</strong><p>Ao terminar, conecte-se à internet para finalizar a compra, informar o estabelecimento e atualizar o Estoque (e manter tudo em dia com quem divide a casa).</p></div></div>
+      <div class="settings-row"><div><strong>5. Consulte e controle pelo Estoque</strong><p>No Estoque, você vê o que tem em casa, edita pelos três pontos ou toca no card do produto para ver o histórico de preços. Quando acabar, é só mandar de volta para a lista.</p></div></div>
+      <div class="divider"></div>
+      <div class="panel"><strong>Sobre o índice da casa</strong><p class="helper">Use a nota fiscal para atualizar a quantidade real dos itens pesados na balança (ex.: de 2 kg para 1,652 kg). Como o índice é calculado pelo valor gasto em cada produto, quantidades estimadas distorcem o cálculo. Se preferir, basta retirar o preço desses itens, já que produtos sem preço não entram no índice.</p></div>
+      <p class="helper" style="margin-top:12px">Dica: em Configurações você escolhe se quer mostrar categoria (com subcategoria), marca e observações nos itens.</p>`,
     configuracoes: `
       <button class="subpage-back" data-back>← Voltar</button>
       <p class="eyebrow">PREFERÊNCIAS</p>
       <h1>Configurações</h1>
       <div class="panel" style="margin-top:14px">
-        <div class="settings-row">
-          <div><strong>Mostrar quantidades</strong><p>Exibir quantidades nos itens da lista.</p></div>
-          <input type="checkbox" id="settingQuantity" ${data.settings.showQuantity ? "checked" : ""}>
-        </div>
         ${OPTIONAL_SETTINGS.map(
           ([key, title, desc, id]) => `<div class="settings-row">
           <div><strong>${title}</strong><p>${desc}</p></div>
           <input type="checkbox" id="${id}" ${data.settings[key] ? "checked" : ""}>
-        </div>`,
-        ).join("")}
-        ${
-          data.settings.showCap
+        </div>${
+          key === "showCap" && data.settings.showCap
             ? `<div class="settings-row">
-          <div><strong>Teto de gasto (R$)</strong><p>Você é avisado ao chegar ou passar desse valor. A compra nunca é bloqueada.</p></div>
-          <input type="text" inputmode="decimal" id="settingCapValue" placeholder="0,00" value="${esc(priceInput(data.settings.capValue))}" style="width:96px">
+          <div><strong>Valor do teto</strong><p>Toque para definir ou alterar.</p></div>
+          <button class="text-button" id="capEditBtn">${data.settings.capValue ? money(data.settings.capValue) + " ✎" : "Definir valor"}</button>
         </div>`
             : ""
-        }
-        <div class="settings-row">
-          <div><strong>Exigir internet para finalizar</strong><p>Impede finalizar compras offline.</p></div>
-          <input type="checkbox" id="settingRequireOnline" ${data.settings.requireOnlineToFinalize ? "checked" : ""}>
-        </div>
+        }`,
+        ).join("")}
       </div>
       <div class="divider"></div>
       <p class="helper">Compraê v1.0.0 · Idioma: Português (BR) · Moeda: R$</p>
@@ -1899,11 +1865,6 @@ function openPage(page) {
   });
   $("exportBackup")?.addEventListener("click", exportBackup);
   $("importBackup")?.addEventListener("change", importBackup);
-  $("settingQuantity")?.addEventListener("change", (e) => {
-    data.settings.showQuantity = e.target.checked;
-    save();
-    renderList();
-  });
   OPTIONAL_SETTINGS.forEach(([key, , , id]) =>
     $(id)?.addEventListener("change", (e) => {
       data.settings[key] = e.target.checked;
@@ -1912,16 +1873,6 @@ function openPage(page) {
       if (key === "showCap") openPage("configuracoes");
     }),
   );
-  $("settingCapValue")?.addEventListener("change", (e) => {
-    const v = parsePrice(e.target.value);
-    data.settings.capValue = v && v > 0 ? v : null;
-    save();
-    render();
-  });
-  $("settingRequireOnline")?.addEventListener("change", (e) => {
-    data.settings.requireOnlineToFinalize = e.target.checked;
-    save();
-  });
   $("resetData")?.addEventListener("click", () => {
     if (
       !confirm(
@@ -2177,9 +2128,9 @@ document.addEventListener("click", (e) => {
     productDetail(detail.dataset.detail);
     return;
   }
-  const sDetail = e.target.closest("[data-stock-detail]");
-  if (sDetail) {
-    openStockDetail(sDetail.dataset.stockDetail);
+  const sEdit = e.target.closest("[data-stock-edit]");
+  if (sEdit) {
+    productForm(getProduct(sEdit.dataset.stockEdit), null, false, "", "stock");
     return;
   }
   const restore = e.target.closest("[data-restore-archived]");
@@ -3495,7 +3446,35 @@ async function clearHistoryCloud() {
   }
 }
 
+function openCapForm() {
+  openModal(
+    "Teto de gasto",
+    `<form id="capForm">
+      <label class="field">Valor do teto (R$)<input name="cap" inputmode="decimal" value="${esc(priceInput(data.settings.capValue))}" placeholder="0,00"></label>
+      <div class="modal-actions">
+        <button type="button" class="secondary-button" id="cancelCap">Cancelar</button>
+        <button class="primary-button" type="submit">Salvar</button>
+      </div>
+    </form>`,
+  );
+  $("cancelCap").onclick = closeModal;
+  $("capForm").onsubmit = (e) => {
+    e.preventDefault();
+    const raw = String(new FormData(e.target).get("cap") || "").trim();
+    const v = parsePrice(raw);
+    if (raw && (v === null || v <= 0)) {
+      toast("Informe um valor válido");
+      return;
+    }
+    data.settings.capValue = v && v > 0 ? v : null;
+    save();
+    openPage("configuracoes");
+    render();
+  };
+}
+
 function bindCloudPageHandlers() {
+  $("capEditBtn")?.addEventListener("click", openCapForm);
   $("clearHistoryBtn")?.addEventListener("click", confirmClearHistory);
   $("signInBtn")?.addEventListener("click", signIn);
   $("signOutBtn")?.addEventListener("click", () => {

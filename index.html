@@ -80,7 +80,6 @@
         </div>
         <label class="search-box full"><span>⌕</span><input id="stockSearch" type="search"
             placeholder="Buscar produto no estoque"></label>
-        <div class="filter-row" id="stockFilters"></div>
         <div id="stockList" class="item-list"></div>
         <div class="empty-state hidden" id="stockEmpty">
           <div class="empty-icon">📦</div>
@@ -112,9 +111,11 @@
           <button class="subpage-back" type="button" id="compareBack">← Modalidades</button>
           <div class="section-heading">
             <h2 id="compareTitle">Opções</h2>
-            <button class="text-button" type="button" id="clearCompare">Limpar</button>
+            <div class="inline-actions">
+              <button class="icon-button" type="button" id="compareTip" aria-label="Como calcular">💡</button>
+              <button class="text-button" type="button" id="clearCompare">Limpar</button>
+            </div>
           </div>
-          <p class="helper" id="compareHelp" style="margin-bottom:12px"></p>
           <div id="compareOptions"></div>
           <button class="secondary-button full-button" type="button" id="addCompareOption">＋ Adicionar opção</button>
           <div id="compareResult" class="result-panel hidden"></div>
@@ -163,7 +164,7 @@
   </div>
 
   <script src="./firebase-config.js"></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="js/main.js"></script>
   <script>
     if ("serviceWorker" in navigator && location.protocol !== "file:") {
       window.addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(console.warn));

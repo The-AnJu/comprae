@@ -16,6 +16,7 @@ import {
   loadData,
   makeList,
   myUid,
+  normalizeStates,
   productSignature,
   registerCloudHooks,
   save,
@@ -23,6 +24,7 @@ import {
   updateConnectionUI,
 } from "./state.js";
 import { closeModal } from "./ui.js";
+import { checkNewPurchasesNotification } from "./notifications.js";
 
 const SYNC = [
   { key: "categories" },
@@ -302,6 +304,7 @@ function enterHouse(houseId) {
           if (spec.key === "lists" && !snap.metadata.fromCache) cloud.listsFromServer = true;
           applyCloudDocs();
           markFirst(spec.key);
+          if (spec.key === "purchases" && cloud.ready) checkNewPurchasesNotification();
           scheduleRender();
         },
         onListenError,
@@ -327,7 +330,9 @@ function markFirst(key) {
     cloud.ready = true;
     applyCloudDocs();
     applyCloudHouse();
-    if (cloud.listsFromServer && !cloud.docs.lists.size) pushChanges();
+    const cleaned = normalizeStates();
+    if (cleaned || (cloud.listsFromServer && !cloud.docs.lists.size)) pushChanges();
+    checkNewPurchasesNotification();
     retryPendingUpload();
     updateConnectionUI();
     scheduleRender();

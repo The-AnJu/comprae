@@ -35,9 +35,12 @@ import {
   getProduct,
   isCloud,
   lastPaidPrice,
+  moveProductToList,
   newListItem,
   normalizeStates,
   productState,
+  removeProductFromLists,
+  removeProductFromStock,
   save,
   selection,
   setData,
@@ -77,6 +80,11 @@ import {
   signOutUser,
   transferAdminCloud,
 } from "./cloud.js";
+import {
+  isNotifyEnabled,
+  registerNotificationHandler,
+  toggleNotifyPref,
+} from "./notifications.js";
 
 let currentFilter = "Todos";
 
@@ -118,9 +126,11 @@ function render() {
 function renderList() {
   const activeList = getActiveList();
   const q = normalize($("listSearch").value);
+  const seenListProductIds = new Set();
   const items = activeList.items.filter((i) => {
     const p = getProduct(i.productId);
-    if (!p) return false;
+    if (!p || productState(p.id) !== "list" || seenListProductIds.has(p.id)) return false;
+    seenListProductIds.add(p.id);
     const matchText =
       !q || normalize(p.name).includes(q) || normalize(p.brand).includes(q);
     return (
@@ -187,9 +197,14 @@ function renderList() {
 
 function renderStock() {
   const q = normalize($("stockSearch").value);
+  const seenStockIds = new Set();
   const rows = data.stock
     .map((s) => ({ s, p: getProduct(s.productId) }))
-    .filter((x) => x.p && productState(x.p.id) === "stock")
+    .filter((x) => {
+      if (!x.p || productState(x.p.id) !== "stock" || seenStockIds.has(x.p.id)) return false;
+      seenStockIds.add(x.p.id);
+      return true;
+    })
     .filter(
       (x) =>
         !q ||
@@ -213,12 +228,13 @@ function renderStock() {
     .join("");
   $("stockEmpty").classList.toggle("hidden", rows.length > 0);
 
+  const seenArchivedIds = new Set();
   const archived = data.products
-    .filter(
-      (p) =>
-        p.archived &&
-        (!q || normalize(p.name).includes(q) || normalize(p.brand).includes(q)),
-    )
+    .filter((p) => {
+      if (!p || !p.archived || productState(p.id) !== "archived" || seenArchivedIds.has(p.id)) return false;
+      seenArchivedIds.add(p.id);
+      return !q || normalize(p.name).includes(q) || normalize(p.brand).includes(q);
+    })
     .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
   const box = $("archivedStock");
   if (box)
@@ -335,17 +351,8 @@ function showView(name) {
 
 /* ---------------- Produtos, lista e compra ---------------- */
 function restoreArchivedToList(id) {
-  const p = getProduct(id);
-  if (!p) return;
-  p.archived = false;
-  p.archivedAt = null;
-  p.updatedAt = Date.now();
-  const list = getActiveList();
-  if (!list.items.some((i) => i.productId === id)) {
-    list.items.push(newListItem(id, data.account.id));
-    list.updatedAt = Date.now();
-  }
-  save();
+  if (!getProduct(id)) return;
+  moveProductToList(id);
   render();
   toast("Produto reativado e adicionado à lista");
 }
@@ -567,14 +574,11 @@ function productForm(
     if (dup) {
       if (dup.archived && !product) {
         if (!confirm(`"${dup.name}" está arquivado. Desarquivar e usar este produto?`)) return;
-        dup.archived = false;
-        dup.archivedAt = null;
-        dup.updatedAt = Date.now();
-        if (addToActiveList && !list.items.some((i) => i.productId === dup.id)) {
-          list.items.push(newListItem(dup.id, data.account.id, qty, price));
-          list.updatedAt = Date.now();
+        if (addToActiveList) {
+          moveProductToList(dup.id, { quantity: qty, price });
+        } else {
+          setProductArchived(dup.id, false);
         }
-        save();
         closeModal();
         render();
         toast("Produto desarquivado");
@@ -585,46 +589,53 @@ function productForm(
     }
     const id = p.id || uid();
     const existing = getProduct(id);
+    const now = Date.now();
     if (isStock) {
       const sr = stockRecord(id);
       const oldQty = Number(sr?.quantity || 0);
-      if (sr) {
-        sr.quantity = stockNew;
-        sr.available = stockNew > 0;
-        sr.updatedAt = Date.now();
+      if (stockNew > 0) {
+        if (sr) {
+          sr.quantity = stockNew;
+          sr.available = true;
+          sr.updatedAt = now;
+        } else {
+          data.stock.push({ productId: id, quantity: stockNew, available: true, updatedAt: now });
+        }
+        // Transição atômica para Estoque: garante fora de Lista e Arquivado
+        removeProductFromLists(data, id, () => now);
+        candidate.archived = false;
+        candidate.archivedAt = null;
+        if (stockNew !== oldQty)
+          data.stockMovements.push({
+            id: uid(),
+            productId: id,
+            type: "ajuste",
+            delta: stockNew - oldQty,
+            resultingQuantity: stockNew,
+            note: "Ajuste manual",
+            createdBy: data.account.id,
+            date: now,
+          });
       } else {
-        data.stock.push({ productId: id, quantity: stockNew, available: stockNew > 0, updatedAt: Date.now() });
+        removeProductFromStock(data, id, "ajuste", "Ajuste manual", uid, () => now);
       }
-      if (stockNew !== oldQty)
-        data.stockMovements.push({
-          id: uid(),
-          productId: id,
-          type: "ajuste",
-          delta: stockNew - oldQty,
-          resultingQuantity: stockNew,
-          note: "Ajuste manual",
-          createdBy: data.account.id,
-          date: Date.now(),
-        });
     }
-    if (existing) Object.assign(existing, candidate, { updatedAt: Date.now() });
+    if (existing) Object.assign(existing, candidate, { updatedAt: now });
     else
       data.products.push({
         id,
         ...candidate,
         createdBy: data.account.id,
-        createdAt: Date.now(),
+        createdAt: now,
       });
 
     if (item) {
       item.quantity = qty;
       if (priceVisible) item.price = price;
-      list.updatedAt = Date.now();
+      item.updatedAt = now;
+      list.updatedAt = now;
     } else if (!product && addToActiveList) {
-      if (!list.items.some((i) => i.productId === id)) {
-        list.items.push(newListItem(id, data.account.id, qty, price));
-        list.updatedAt = Date.now();
-      }
+      moveProductToList(id, { quantity: qty, price, persist: false });
     }
     save();
     if (!product && addToActiveList) $("listSearch").value = "";
@@ -678,13 +689,10 @@ function addExistingForm(productId) {
       toast("Informe um preço válido");
       return;
     }
-    if (!list.items.some((i) => i.productId === productId)) {
-      list.items.push(
-        newListItem(productId, data.account.id, Math.max(0.01, Number(fd.get("quantity") || 1)), price),
-      );
-      list.updatedAt = Date.now();
-      save();
-    }
+    moveProductToList(productId, {
+      quantity: Math.max(0.01, Number(fd.get("quantity") || 1)),
+      price,
+    });
     $("listSearch").value = "";
     closeModal();
     render();
@@ -694,14 +702,10 @@ function addExistingForm(productId) {
 }
 
 function addProductToList(productId) {
-  const list = getActiveList();
-  if (list.items.some((i) => i.productId === productId)) {
+  if (!moveProductToList(productId)) {
     toast("Esse produto já está nesta lista");
     return;
   }
-  list.items.push(newListItem(productId, data.account.id));
-  list.updatedAt = Date.now();
-  save();
   render();
   toast("Adicionado à lista");
 }
@@ -822,6 +826,7 @@ function finalizePurchase() {
       store,
       noPrice: bought.filter((i) => i.price === null || i.price === undefined).length,
       recordedBy: data.account.id,
+      recordedByName: cloud.account?.name || data.account.name || "Um membro",
     });
     bought.forEach((i) => {
       const p = getProduct(i.productId);
@@ -847,6 +852,11 @@ function finalizePurchase() {
       }
       let sr = stockRecord(p.id);
       const qtyAdded = Number(i.quantity || 1);
+      if (p.archived) {
+        p.archived = false;
+        p.archivedAt = null;
+        p.updatedAt = now;
+      }
       if (!sr) {
         sr = { productId: p.id, quantity: qtyAdded, available: true, updatedAt: now };
         data.stock.push(sr);
@@ -1057,6 +1067,10 @@ function openPage(page) {
             : ""
         }`,
         ).join("")}
+        <div class="settings-row">
+          <div><strong>Notificação</strong><p>Avisar quando outro membro finalizar uma compra.</p></div>
+          <input type="checkbox" id="settingNotify" ${isNotifyEnabled() ? "checked" : ""}>
+        </div>
       </div>
       <div class="divider"></div>
       <p class="helper">Compraê v1.0.0 · Idioma: Português (BR) · Moeda: R$</p>
@@ -1174,6 +1188,10 @@ function openPage(page) {
       if (key === "showCap") openPage("configuracoes");
     }),
   );
+
+  $("settingNotify")?.addEventListener("change", (e) => {
+    toggleNotifyPref(e.target.checked);
+  });
 
   $("resetData")?.addEventListener("click", () => {
     if (
@@ -1359,9 +1377,11 @@ document.addEventListener("click", (e) => {
     const list = getActiveList();
     const item = list.items.find((i) => i.id === check.dataset.check);
     if (item) {
+      const now = Date.now();
       item.checked = check.checked;
-      item.checkedAt = item.checked ? Date.now() : null;
-      list.updatedAt = Date.now();
+      item.checkedAt = item.checked ? now : null;
+      item.updatedAt = now;
+      list.updatedAt = now;
       save();
       renderList();
     }
@@ -1377,29 +1397,7 @@ document.addEventListener("click", (e) => {
   if (restore) return restoreArchivedToList(restore.dataset.restoreArchived);
   const add = e.target.closest("[data-add-stock]");
   if (add) {
-    const productId = add.dataset.addStock;
-    if (getActiveList().items.some((i) => i.productId === productId)) {
-      toast("Esse produto já está nesta lista");
-      return;
-    }
-    const sr = stockRecord(productId);
-    if (sr && Number(sr.quantity) > 0) {
-      const previous = Number(sr.quantity);
-      sr.available = false;
-      sr.quantity = 0;
-      sr.updatedAt = Date.now();
-      data.stockMovements.push({
-        id: uid(),
-        productId,
-        type: "lista",
-        delta: -previous,
-        resultingQuantity: 0,
-        note: "Enviado para a lista de compras",
-        createdBy: data.account.id,
-        date: Date.now(),
-      });
-    }
-    addProductToList(productId);
+    addProductToList(add.dataset.addStock);
     return;
   }
   if (e.target.closest('[data-action="add-list"]')) return openAddProduct();
@@ -1463,8 +1461,28 @@ window.addEventListener("online", () => {
 window.addEventListener("offline", updateConnectionUI);
 
 /* ---------------- Inicialização ---------------- */
+function openPurchaseHistory(purchase) {
+  if (purchase?.date) {
+    const d = new Date(Number(purchase.date));
+    setHistoryMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+  }
+  openPage("historico");
+}
+
 registerCloudUIHooks({ render, refreshOpenPage });
+registerNotificationHandler(openPurchaseHistory);
 initComparator();
-normalizeStates();
+if (normalizeStates()) save();
 render();
 initCloud();
+
+// Se o app foi aberto a partir do clique em uma notificação, abre direto o histórico
+{
+  const params = new URLSearchParams(location.search);
+  if (params.get("open") === "historico") {
+    const month = params.get("month");
+    if (month) setHistoryMonth(month);
+    openPage("historico");
+    history.replaceState(null, "", location.pathname);
+  }
+}

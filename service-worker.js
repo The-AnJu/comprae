@@ -1,4 +1,4 @@
-const CACHE_NAME = "comprae-v1.1.0";
+const CACHE_NAME = "comprae-v1.2.0";
 const APP_FILES = [
   "./",
   "./index.html",
@@ -11,6 +11,7 @@ const APP_FILES = [
   "./js/history.js",
   "./js/backup.js",
   "./js/cloud.js",
+  "./js/notifications.js",
   "./manifest.webmanifest",
   "./icon.svg"
 ];
@@ -72,6 +73,24 @@ self.addEventListener("fetch", event => {
       }).catch(() => cached || caches.match("./index.html"));
 
       return cached || networkFetch;
+    })
+  );
+});
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const targetUrl = event.notification.data?.url || "./?open=historico";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(clients => {
+      for (const client of clients) {
+        if ("focus" in client) {
+          client.focus();
+          if ("navigate" in client) return client.navigate(targetUrl).catch(() => null);
+          return null;
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
+      return null;
     })
   );
 });

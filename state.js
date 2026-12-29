@@ -312,66 +312,231 @@ export function getActiveList() {
 export const stockRecord = (productId) =>
   data.stock.find((s) => s.productId === productId);
 
-export const newListItem = (productId, addedBy, quantity = 1, price = null) => ({
-  id: uid(),
-  productId,
-  quantity,
-  checked: false,
-  createdAt: Date.now(),
-  price,
-  note: "",
-  addedBy,
-});
+export const newListItem = (productId, addedBy, quantity = 1, price = null) => {
+  const now = Date.now();
+  return {
+    id: uid(),
+    productId,
+    quantity,
+    checked: false,
+    createdAt: now,
+    updatedAt: now,
+    price,
+    note: "",
+    addedBy,
+  };
+};
 
-// Fonte única de verdade por ID: cada produto está em um só estado.
-// Prioridade: arquivado > lista > estoque > nenhum.
-export function productStateIn(d, productId) {
+const STATE_PRIORITY = { archived: 3, list: 2, stock: 1 };
+const numTs = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+
+// Decide o único estado vencedor para um produto ID.
+// Se houver timestamps válidos e distintos, vence o mais recente.
+// Sem timestamp (ou empate), aplica prioridade: arquivado > lista > estoque.
+function resolveProductWinner(d, productId) {
   const p = d.products.find((x) => x.id === productId);
   if (!p) return null;
-  if (p.archived) return "archived";
-  const active = d.lists.find((l) => l.id === d.activeListId) || d.lists[0];
-  if (active && active.items.some((i) => i.productId === productId)) return "list";
-  const sr = d.stock.find((x) => x.productId === productId);
-  if (sr && sr.available && Number(sr.quantity) > 0) return "stock";
-  return "none";
+  const candidates = [];
+  if (p.archived) {
+    candidates.push({ state: "archived", ts: numTs(p.archivedAt ?? p.updatedAt) });
+  }
+  let listTs = -1;
+  for (const l of d.lists) {
+    for (const i of l.items) {
+      if (i && i.productId === productId) {
+        const t = numTs(i.updatedAt ?? i.createdAt);
+        if (t > listTs) listTs = t;
+      }
+    }
+  }
+  if (listTs >= 0) candidates.push({ state: "list", ts: listTs });
+
+  let stockTs = -1;
+  for (const s of d.stock) {
+    if (s && s.productId === productId && s.available && Number(s.quantity) > 0) {
+      const t = numTs(s.updatedAt);
+      if (t > stockTs) stockTs = t;
+    }
+  }
+  if (stockTs >= 0) candidates.push({ state: "stock", ts: stockTs });
+
+  if (!candidates.length) return "none";
+  if (candidates.length === 1) return candidates[0].state;
+
+  const hasAnyTs = candidates.some((c) => c.ts > 0);
+  if (!hasAnyTs) {
+    candidates.sort((a, b) => STATE_PRIORITY[b.state] - STATE_PRIORITY[a.state]);
+    return candidates[0].state;
+  }
+  candidates.sort(
+    (a, b) => b.ts - a.ts || STATE_PRIORITY[b.state] - STATE_PRIORITY[a.state],
+  );
+  return candidates[0].state;
 }
 
-// Remove duplicatas e tira o produto dos outros estados. Altera d no lugar.
-export function normalizeStateData(d, makeId = uid, now = Date.now) {
-  const archived = new Set(d.products.filter((p) => p.archived).map((p) => p.id));
-  const active = d.lists.find((l) => l.id === d.activeListId) || d.lists[0];
-  const inList = new Set();
-  for (const list of [active, ...d.lists.filter((l) => l !== active)]) {
-    list.items = list.items.filter((i) => {
-      if (!i || archived.has(i.productId) || inList.has(i.productId)) return false;
-      inList.add(i.productId);
-      return true;
-    });
+// Remove o produto de todas as listas (retorna true se removeu algo).
+export function removeProductFromLists(d, productId, now = Date.now) {
+  let removed = false;
+  for (const l of d.lists) {
+    const before = l.items.length;
+    l.items = l.items.filter((i) => i && i.productId !== productId);
+    if (l.items.length !== before) {
+      l.updatedAt = now();
+      removed = true;
+    }
   }
-  const seen = new Set();
+  return removed;
+}
+
+// Remove o produto do estoque e registra movimentação se havia saldo ativo.
+export function removeProductFromStock(
+  d,
+  productId,
+  type = "ajuste",
+  note = "Removido do estoque",
+  makeId = uid,
+  now = Date.now,
+) {
+  let removed = false;
   d.stock = d.stock.filter((s) => {
-    if (!s || seen.has(s.productId)) return false;
-    seen.add(s.productId);
+    if (!s || s.productId !== productId) return true;
+    removed = true;
     const qty = Number(s.quantity || 0);
-    const leave = (type, note) => {
-      if (qty > 0 && s.available) {
+    if (qty > 0 && s.available) {
+      d.stockMovements.push({
+        id: makeId(),
+        productId,
+        type,
+        delta: -qty,
+        resultingQuantity: 0,
+        note,
+        createdBy: d.account.id,
+        date: now(),
+      });
+    }
+    return false;
+  });
+  return removed;
+}
+
+// Fonte única de verdade por ID: cada produto está em um só estado.
+export function productStateIn(d, productId) {
+  return resolveProductWinner(d, productId);
+}
+
+// Higieniza dados antigos/duplicados no lugar e retorna true se algo foi alterado.
+export function normalizeStateData(d, makeId = uid, now = Date.now) {
+  let changed = false;
+
+  // 1) Deduplica catálogo de produtos por ID (mantendo o mais recente)
+  const prodById = new Map();
+  for (const p of d.products) {
+    if (!p || !p.id) {
+      changed = true;
+      continue;
+    }
+    const prev = prodById.get(p.id);
+    if (!prev) {
+      prodById.set(p.id, p);
+      continue;
+    }
+    changed = true;
+    const prevTs = numTs(prev.archivedAt ?? prev.updatedAt ?? prev.createdAt);
+    const curTs = numTs(p.archivedAt ?? p.updatedAt ?? p.createdAt);
+    if (curTs > prevTs || (curTs === prevTs && p.archived && !prev.archived)) {
+      prodById.set(p.id, p);
+    }
+  }
+  if (prodById.size !== d.products.length) d.products = [...prodById.values()];
+
+  // 2) Resolve estado exclusivo por produto ID usando timestamp mais recente
+  //    (ou prioridade Arquivado > Lista > Estoque quando sem timestamp / empate)
+  const winners = new Map();
+  for (const [pid, p] of prodById) {
+    const w = resolveProductWinner(d, pid);
+    winners.set(pid, w);
+    if (p.archived && (w === "list" || w === "stock")) {
+      p.archived = false;
+      p.archivedAt = null;
+      p.updatedAt = now();
+      changed = true;
+    }
+  }
+
+  // 3) Limpa itens residuais/duplicados nas listas
+  const active = d.lists.find((l) => l.id === d.activeListId) || d.lists[0];
+  const orderedLists = active ? [active, ...d.lists.filter((l) => l !== active)] : d.lists;
+  const keptListItemByProduct = new Map();
+  for (const list of orderedLists) {
+    const before = list.items.length;
+    const next = [];
+    for (const i of list.items) {
+      if (!i || !prodById.has(i.productId)) continue;
+      if (winners.get(i.productId) !== "list") continue;
+      const prev = keptListItemByProduct.get(i.productId);
+      if (prev) {
+        const prevTs = numTs(prev.item.updatedAt ?? prev.item.createdAt);
+        const curTs = numTs(i.updatedAt ?? i.createdAt);
+        if (curTs > prevTs) {
+          prev.list.items = prev.list.items.filter((x) => x !== prev.item);
+          keptListItemByProduct.set(i.productId, { list, item: i });
+          next.push(i);
+        }
+        continue;
+      }
+      keptListItemByProduct.set(i.productId, { list, item: i });
+      next.push(i);
+    }
+    if (next.length !== before) {
+      list.items = next;
+      list.updatedAt = now();
+      changed = true;
+    }
+  }
+
+  // 4) Limpa registros residuais/duplicados no estoque (mantendo o mais recente)
+  const keptStockByProduct = new Map();
+  const nextStock = [];
+  for (const s of d.stock) {
+    if (!s || !prodById.has(s.productId)) {
+      changed = true;
+      continue;
+    }
+    const w = winners.get(s.productId);
+    const qty = Number(s.quantity || 0);
+    if (w !== "stock" || !s.available || qty <= 0) {
+      changed = true;
+      if (qty > 0 && s.available && (w === "archived" || w === "list")) {
         d.stockMovements.push({
           id: makeId(),
           productId: s.productId,
-          type,
+          type: w === "archived" ? "arquivado" : "lista",
           delta: -qty,
           resultingQuantity: 0,
-          note,
+          note: w === "archived" ? "Produto arquivado" : "Enviado para a lista de compras",
           createdBy: d.account.id,
           date: now(),
         });
       }
-      return false;
-    };
-    if (archived.has(s.productId)) return leave("arquivado", "Produto arquivado");
-    if (inList.has(s.productId)) return leave("lista", "Enviado para a lista de compras");
-    return Boolean(s.available) && qty > 0;
-  });
+      continue;
+    }
+    const prev = keptStockByProduct.get(s.productId);
+    if (prev) {
+      changed = true;
+      if (numTs(s.updatedAt) > numTs(prev.updatedAt)) {
+        const idx = nextStock.indexOf(prev);
+        if (idx >= 0) nextStock[idx] = s;
+        keptStockByProduct.set(s.productId, s);
+      }
+      continue;
+    }
+    keptStockByProduct.set(s.productId, s);
+    nextStock.push(s);
+  }
+  if (nextStock.length !== d.stock.length) changed = true;
+  d.stock = nextStock;
+
+  return changed;
 }
 
 export const productState = (productId) => productStateIn(data, productId);
@@ -392,14 +557,39 @@ export function findDuplicateProduct(candidate, ignoreId = null) {
   );
 }
 
+// Transição atômica de arquivamento: remove imediatamente cópias residuais em Lista e Estoque.
 export function setProductArchived(id, archived, persist = true) {
   const p = getProduct(id);
   if (!p) return null;
+  const now = Date.now();
   p.archived = archived;
-  p.archivedAt = archived ? Date.now() : null;
-  p.updatedAt = Date.now();
+  p.archivedAt = archived ? now : null;
+  p.updatedAt = now;
+  if (archived) {
+    removeProductFromLists(data, id, () => now);
+    removeProductFromStock(data, id, "arquivado", "Produto arquivado", uid, () => now);
+  }
   if (persist) save();
   return p;
+}
+
+// Transição atômica para Lista: desarquiva se necessário e remove do Estoque.
+export function moveProductToList(id, { quantity = 1, price = null, persist = true } = {}) {
+  const p = getProduct(id);
+  if (!p) return false;
+  const list = getActiveList();
+  if (list.items.some((i) => i.productId === id)) return false;
+  const now = Date.now();
+  if (p.archived) {
+    p.archived = false;
+    p.archivedAt = null;
+    p.updatedAt = now;
+  }
+  removeProductFromStock(data, id, "lista", "Enviado para a lista de compras", uid, () => now);
+  list.items.push(newListItem(id, data.account.id, quantity, price));
+  list.updatedAt = now;
+  if (persist) save();
+  return true;
 }
 
 export const brandOf = (p) => (data.settings.showBrand ? p.brand || "" : "");
